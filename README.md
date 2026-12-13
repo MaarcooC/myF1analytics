@@ -27,7 +27,7 @@ Planned features currently under development:
 1. **Clone the repository:**
    ```bash
    git clone [https://github.com/MaarcooC/myF1analytics.git](https://github.com/MaarcooC/myF1analytics.git)
-   cd myF1analytics```
+   cd myF1analytics
    
 2. **Create and activate a virtual environment:**
    ```
