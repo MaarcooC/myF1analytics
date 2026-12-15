@@ -6,6 +6,7 @@
 
 ## Current Features
 
+* **Free Practice Race Pace Analysis (FP1 / FP2 / FP3):** Automated stint detection to separate qualifying simulations from high-fuel long runs, filter out traffic/yellow-flag outliers, and calculate average pace and tire degradation slopes.
 * **Multi-Lap Telemetry Comparison:** Overlay speed, throttle, brake, and gear (`nGear`) traces across up to 4 laps from one or multiple drivers on the same chart, complete with circuit corner markers.
 * **Teammate & Multi-Run Styling:** Automatically differentiates laps from the same team or driver using distinct line styles (`-`, `--`, `-.`, `:`).
 * **Local Data Caching:** Uses FastF1's local disk cache for fast offline reloading once a session is downloaded.
@@ -18,9 +19,7 @@ Check out `telemetry_sandbox.ipynb` in this repository for ready-to-run usage ex
 
 Planned features currently under development:
 
-- [ ] **Free Practice Race Pace Analysis (FP1 / FP2 / FP3):** Automated stint detection to separate qualifying simulations from high-fuel long runs, filter out traffic/yellow-flag outliers, and calculate average pace and tire degradation slopes.
 - [ ] **Local Web Interface:** An interactive local web dashboard (built with Streamlit and Plotly) to dynamically select seasons, Grands Prix, sessions, and drivers, featuring unified hover tooltips and interactive zoom for all charts.
-- [ ] **Qualifying & Race Predictions:** Statistical and simulation-based models using practice pace and historical circuit data.
 
 ## Installation & Setup
 
