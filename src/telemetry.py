@@ -1,230 +1,396 @@
-import matplotlib.pyplot as plt
+"""
+Single-lap telemetry comparison and interactive lap-selection utilities for myF1Analytics.
+"""
+
+from __future__ import annotations
+
 import fastf1
 import fastf1.plotting
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
+from src.pace import format_laptime
 
 
-def plot_multi_lap_telemetry(
+def _compute_cumulative_time(tel: pd.DataFrame, lap_time_sec: float) -> np.ndarray:
+    """
+    Compute cumulative elapsed time along track distance from Speed and Distance
+    channels, normalized to match the exact official LapTime.
+    """
+    dist = tel["Distance"].to_numpy(dtype=float)
+    speed_ms = np.maximum(tel["Speed"].to_numpy(dtype=float) / 3.6, 1.0)
+
+    ds = np.diff(dist, prepend=dist[0])
+    ds = np.maximum(ds, 0.0)
+    dt = ds / speed_ms
+    cum_time = np.cumsum(dt)
+
+    if cum_time[-1] > 0:
+        cum_time = cum_time * (lap_time_sec / cum_time[-1])
+
+    return cum_time
+
+
+def get_drivers_laps_overview(
     session: fastf1.core.Session,
-    selections: list[tuple[str, str | int]],
-    extra_channels: list[str] | None = None,
-    max_laps: int = 4,
-) -> tuple[plt.Figure, list[plt.Axes]]:
+    drivers: list[str],
+    include_pit_laps: bool = False,
+) -> pd.DataFrame:
     """
-    Plot overlaid speed telemetry with circuit corner markers for up to 4 laps
-    across one or more drivers, with optional synchronized subplots below for
-    Throttle, Brake, and Gear (nGear).
-
-    Args:
-        session: Loaded FastF1 Session object (telemetry must be loaded).
-        selections: List of tuples (driver_code, lap_selector), where:
-            - driver_code: 3-letter driver abbreviation (e.g., 'VER', 'LEC').
-            - lap_selector: 'fastest' for the driver's fastest lap, or an int
-              for a specific lap number (e.g., 14).
-        extra_channels: Optional list of additional telemetry channels to plot
-            below the speed chart. Supported values: 'Throttle', 'Brake', 'nGear'
-            (also accepts lowercase aliases: 'throttle', 'brake', 'gear', 'gears').
-        max_laps: Maximum number of overlaid laps allowed for readability (default: 4).
-
-    Returns:
-        Tuple containing the Matplotlib (fig, axes_list) objects.
+    Extract all valid laps for the selected drivers to populate the interactive
+    lap-selector scatter plot.
     """
-    if not selections:
-        raise ValueError("At least one (driver, lap) selection must be provided.")
+    if not drivers:
+        return pd.DataFrame()
 
-    if len(selections) > max_laps:
-        raise ValueError(
-            f"Too many laps selected ({len(selections)}). Maximum allowed is {max_laps}."
-        )
+    laps = session.laps.pick_drivers(drivers).copy()
+    laps = laps[laps["LapTime"].notna()].copy()
 
-    # Normalize and validate requested extra channels
-    channel_map = {
-        "throttle": ("Throttle", "Throttle (%)", [-5, 105]),
-        "brake": ("Brake", "Brake (0/1)", [-0.1, 1.1]),
-        "ngear": ("nGear", "Gear", [0, 9]),
-        "gear": ("nGear", "Gear", [0, 9]),
-        "gears": ("nGear", "Gear", [0, 9]),
-    }
+    if not include_pit_laps:
+        laps = laps[laps["PitInTime"].isna() & laps["PitOutTime"].isna()].copy()
 
-    normalized_channels: list[tuple[str, str, list[float]]] = []
-    if extra_channels:
-        for ch in extra_channels:
-            key = ch.strip().lower()
-            if key not in channel_map:
-                raise ValueError(
-                    f"Unsupported channel '{ch}'. Choose from: Throttle, Brake, nGear."
-                )
-            normalized_channels.append(channel_map[key])
+    if laps.empty:
+        return pd.DataFrame()
 
-    # Enable FastF1 dark theme and timedelta support
-    fastf1.plotting.setup_mpl(mpl_timedelta_support=True, color_scheme="fastf1")
+    laps["LapTimeSeconds"] = laps["LapTime"].dt.total_seconds()
+    laps["LapTimeFormatted"] = laps["LapTimeSeconds"].apply(format_laptime)
+    laps["Compound"] = laps["Compound"].fillna("UNKNOWN").astype(str)
+    laps["LapNumber"] = laps["LapNumber"].astype(int)
 
-    # Configure figure height and subplot height ratios (Speed gets 3x height)
-    num_subplots = 1 + len(normalized_channels)
-    height_ratios = [3] + [1] * len(normalized_channels)
-    fig_height = 6 + 2.2 * len(normalized_channels)
+    return laps.sort_values(["Driver", "LapNumber"]).reset_index(drop=True)
 
-    fig, axes = plt.subplots(
-        nrows=num_subplots,
-        ncols=1,
-        figsize=(12, fig_height),
-        sharex=True,
-        gridspec_kw={"height_ratios": height_ratios},
-    )
 
-    # Ensure axes is always a list even when num_subplots == 1
-    if num_subplots == 1:
-        axes = [axes]
-    else:
-        axes = list(axes)
+def build_interactive_lap_selector_fig(
+    session: fastf1.core.Session,
+    laps_df: pd.DataFrame,
+    selected_pairs: list[tuple[str, int]] | None = None,
+) -> go.Figure:
+    """
+    Build an interactive Plotly scatter chart of all laps for the selected drivers.
+    Uses dragmode='zoom' + clickmode='event+select' so a single left-click on any dot
+    immediately selects it (and Shift+Click selects multiple dots).
+    """
+    fig = go.Figure()
+    selected_set = set(selected_pairs or [])
 
-    ax_speed = axes[0]
+    for drv in laps_df["Driver"].unique():
+        drv_laps = laps_df[laps_df["Driver"] == drv].reset_index(drop=True)
+        try:
+            color = fastf1.plotting.get_driver_color(drv, session=session)
+        except Exception:
+            color = "#38BDF8"
 
-    global_v_min = float("inf")
-    global_v_max = float("-inf")
-
-    line_styles = ["-", "--", "-.", ":"]
-    used_colors: dict[str, int] = {}
-
-    for driver, lap_selector in selections:
-        driver_laps = session.laps.pick_drivers(driver)
-
-        if driver_laps.empty:
-            raise ValueError(f"No laps found for driver '{driver}' in this session.")
-
-        if lap_selector == "fastest":
-            target_lap = driver_laps.pick_fastest()
-            lap_desc = "Fastest"
-        elif isinstance(lap_selector, int):
-            matching_laps = driver_laps[driver_laps["LapNumber"] == lap_selector]
-            if matching_laps.empty:
-                raise ValueError(f"Lap {lap_selector} not found for driver '{driver}'.")
-            target_lap = matching_laps.iloc[0]
-            lap_desc = f"Lap {lap_selector}"
-        else:
-            raise ValueError(
-                f"Invalid lap selector '{lap_selector}'. Use 'fastest' or an integer lap number."
+        # Background connecting line (non-interactive so it never steals dot clicks)
+        fig.add_trace(
+            go.Scatter(
+                x=drv_laps["LapNumber"],
+                y=drv_laps["LapTimeSeconds"],
+                mode="lines",
+                name=f"{drv}_line",
+                showlegend=False,
+                hoverinfo="skip",
+                line=dict(width=1.2, color=color, dash="dot"),
             )
-
-        # Extract car telemetry and compute track distance in meters
-        car_data = target_lap.get_car_data().add_distance()
-
-        global_v_min = min(global_v_min, car_data["Speed"].min())
-        global_v_max = max(global_v_max, car_data["Speed"].max())
-
-        # Resolve team color and assign distinct linestyle if needed
-        team_color = fastf1.plotting.get_team_color(target_lap["Team"], session=session)
-        color_count = used_colors.get(team_color, 0)
-        linestyle = line_styles[color_count % len(line_styles)]
-        used_colors[team_color] = color_count + 1
-
-        # Format lap time cleanly
-        lap_time = target_lap["LapTime"]
-        if hasattr(lap_time, "total_seconds") and str(lap_time) != "NaT":
-            total_sec = lap_time.total_seconds()
-            mins = int(total_sec // 60)
-            secs = total_sec % 60
-            time_str = f"{mins}:{secs:06.3f}"
-        else:
-            time_str = "No Time"
-
-        label = f"{driver} ({lap_desc} - {time_str})"
-
-        # Plot primary Speed trace
-        ax_speed.plot(
-            car_data["Distance"],
-            car_data["Speed"],
-            color=team_color,
-            linestyle=linestyle,
-            linewidth=1.8,
-            label=label,
         )
 
-        # Plot requested extra telemetry channels
-        for idx, (col_name, _, _) in enumerate(normalized_channels, start=1):
-            y_data = car_data[col_name]
-            # Convert boolean Brake channel to integer (0 or 1) for clean plotting
-            if col_name == "Brake":
-                y_data = y_data.astype(int)
+        # Highlight currently active laps with a bright white ring
+        line_widths = [
+            2.5 if (drv, int(lap_n)) in selected_set else 1.0
+            for lap_n in drv_laps["LapNumber"]
+        ]
+        line_colors = [
+            "#FFFFFF" if (drv, int(lap_n)) in selected_set else "#111111"
+            for lap_n in drv_laps["LapNumber"]
+        ]
+        marker_sizes = [
+            13 if (drv, int(lap_n)) in selected_set else 10
+            for lap_n in drv_laps["LapNumber"]
+        ]
 
-            # Use step plot for discrete channels (Brake, nGear) for sharper transitions
-            if col_name in ("Brake", "nGear"):
-                axes[idx].step(
-                    car_data["Distance"],
-                    y_data,
-                    where="post",
-                    color=team_color,
-                    linestyle=linestyle,
-                    linewidth=1.4,
-                )
-            else:
-                axes[idx].plot(
-                    car_data["Distance"],
-                    y_data,
-                    color=team_color,
-                    linestyle=linestyle,
-                    linewidth=1.4,
-                )
+        # Interactive marker trace
+        fig.add_trace(
+            go.Scatter(
+                x=drv_laps["LapNumber"],
+                y=drv_laps["LapTimeSeconds"],
+                mode="markers",
+                name=drv,
+                marker=dict(
+                    size=marker_sizes,
+                    color=color,
+                    line=dict(width=line_widths, color=line_colors),
+                ),
+                customdata=np.stack(
+                    [
+                        drv_laps["Driver"],
+                        drv_laps["LapNumber"],
+                        drv_laps["LapTimeFormatted"],
+                        drv_laps["Compound"],
+                    ],
+                    axis=-1,
+                ),
+                hovertemplate=(
+                    "<b>%{customdata[0]} — Lap %{customdata[1]}</b><br>"
+                    "Time: %{customdata[2]}<br>"
+                    "Compound: %{customdata[3]}<extra></extra>"
+                ),
+            )
+        )
 
-    # Overlay circuit corner lines across all subplots
-    circuit_info = session.get_circuit_info()
-    corner_distances = circuit_info.corners["Distance"]
+    y_min, y_max = laps_df["LapTimeSeconds"].min(), laps_df["LapTimeSeconds"].max()
+    tick_vals = np.linspace(y_min, y_max, num=6)
+    tick_text = [format_laptime(val)[:-2] for val in tick_vals]
 
-    ax_speed.vlines(
-        x=corner_distances,
-        ymin=global_v_min - 20,
-        ymax=global_v_max + 20,
-        linestyles="dotted",
-        colors="grey",
-        alpha=0.7,
+    fig.update_layout(
+        template="plotly_dark",
+        height=370,
+        margin=dict(l=20, r=20, t=40, b=20),
+        title=dict(
+            text="Left-click a dot (or Shift+Click / Box-Select multiple dots) to inspect telemetry",
+            font=dict(size=14),
+        ),
+        xaxis=dict(title="Lap Number", dtick=2, gridcolor="rgba(255,255,255,0.08)"),
+        yaxis=dict(
+            title="Lap Time",
+            tickmode="array",
+            tickvals=tick_vals,
+            ticktext=tick_text,
+            gridcolor="rgba(255,255,255,0.08)",
+        ),
+        clickmode="event+select",
+        dragmode="zoom",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
     )
 
-    for _, corner in circuit_info.corners.iterrows():
-        txt = f"{corner['Number']}{corner['Letter']}"
-        ax_speed.text(
-            corner["Distance"],
-            global_v_min - 30,
-            txt,
-            va="center_baseline",
-            ha="center",
-            size="small",
-            color="lightgrey",
+    return fig
+
+
+def analyze_single_lap_telemetry(
+    session: fastf1.core.Session,
+    selected_laps: list[tuple[str, int]],
+) -> go.Figure:
+    """
+    Load car telemetry for each (Driver, LapNumber) pair and generate a synchronized
+    multi-channel comparison figure (Speed, Delta Time, Throttle, Brake, Gear)
+    with circuit corner numbers mapped along the X-axis.
+    """
+    if not selected_laps:
+        raise ValueError("Please select at least one lap to analyze telemetry.")
+
+    lap_entries = []
+    for drv, lap_num in selected_laps:
+        drv_laps = session.laps.pick_drivers(drv)
+        target = drv_laps[drv_laps["LapNumber"] == lap_num]
+        if target.empty:
+            continue
+        lap_obj = target.iloc[0]
+        tel = lap_obj.get_car_data().add_distance()
+        lap_sec = float(lap_obj["LapTime"].total_seconds())
+        cum_time = _compute_cumulative_time(tel, lap_sec)
+        lap_entries.append(
+            {
+                "driver": drv,
+                "lap_num": int(lap_num),
+                "lap_obj": lap_obj,
+                "tel": tel,
+                "lap_sec": lap_sec,
+                "cum_time": cum_time,
+                "label": f"{drv} L{int(lap_num)} ({format_laptime(lap_sec)})",
+            }
         )
 
-    # Configure Speed subplot
-    event_name = session.event["EventName"]
-    session_name = session.name
-    year = session.event.year
+    if not lap_entries:
+        raise ValueError("Could not extract telemetry for the selected laps.")
 
-    ax_speed.set_title(
-        f"{year} {event_name} - {session_name} | Telemetry Comparison", pad=15
+    # Sort so the fastest selected lap becomes the reference for Delta Time
+    lap_entries.sort(key=lambda item: item["lap_sec"])
+    ref_entry = lap_entries[0]
+
+    # Common 5 m distance grid so unified hover tooltips align across all drivers
+    max_dist = min(float(entry["tel"]["Distance"].max()) for entry in lap_entries)
+    common_dist = np.arange(0.0, max_dist, 5.0)
+    ref_dist_raw = ref_entry["tel"]["Distance"].to_numpy(dtype=float)
+    ref_time_grid = np.interp(common_dist, ref_dist_raw, ref_entry["cum_time"])
+
+    fig = make_subplots(
+        rows=5,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.035,
+        row_heights=[0.34, 0.18, 0.18, 0.15, 0.15],
+        subplot_titles=(
+            "Speed (km/h)",
+            f"Delta Time vs {ref_entry['label']} (s)",
+            "Throttle (%)",
+            "Brake (%)",
+            "Gear",
+        ),
     )
-    ax_speed.set_ylabel("Speed (km/h)")
-    ax_speed.set_ylim([global_v_min - 40, global_v_max + 20])
-    ax_speed.grid(axis="y", linestyle="--", alpha=0.2)
-    ax_speed.legend(loc="upper right", framealpha=0.8)
 
-    # Configure extra subplots (labels, y-limits, corner guides)
-    for idx, (col_name, y_label, y_lims) in enumerate(normalized_channels, start=1):
-        ax_sub = axes[idx]
-        ax_sub.vlines(
-            x=corner_distances,
-            ymin=y_lims[0],
-            ymax=y_lims[1],
-            linestyles="dotted",
-            colors="grey",
-            alpha=0.5,
+    used_drivers: dict[str, int] = {}
+    dashes = ["solid", "dash", "dot", "dashdot"]
+
+    for entry in lap_entries:
+        drv = entry["driver"]
+        tel = entry["tel"]
+        label = entry["label"]
+        short_name = f"{drv} L{entry['lap_num']}"
+
+        try:
+            color = fastf1.plotting.get_driver_color(drv, session=session)
+        except Exception:
+            color = None
+
+        dash_idx = used_drivers.get(drv, 0)
+        dash = dashes[dash_idx % len(dashes)]
+        used_drivers[drv] = dash_idx + 1
+
+        raw_dist = tel["Distance"].to_numpy(dtype=float)
+
+        entry_time_grid = np.interp(common_dist, raw_dist, entry["cum_time"])
+        delta_grid = np.zeros_like(common_dist) if entry is ref_entry else (entry_time_grid - ref_time_grid)
+        speed_grid = np.interp(common_dist, raw_dist, tel["Speed"].to_numpy(dtype=float))
+        throttle_grid = np.interp(common_dist, raw_dist, tel["Throttle"].to_numpy(dtype=float))
+
+        idx_nearest = np.clip(
+            np.searchsorted(raw_dist, common_dist, side="right") - 1,
+            0,
+            len(raw_dist) - 1,
         )
-        ax_sub.set_ylabel(y_label)
-        ax_sub.set_ylim(y_lims)
-        ax_sub.grid(axis="y", linestyle="--", alpha=0.2)
-        if col_name == "nGear":
-            ax_sub.set_yticks(range(1, 9))
-        elif col_name == "Brake":
-            ax_sub.set_yticks([0, 1])
-            ax_sub.set_yticklabels(["Off", "On"])
+        brake_raw = (
+            tel["Brake"].to_numpy(dtype=float) * 100.0
+            if tel["Brake"].max() <= 1
+            else tel["Brake"].to_numpy(dtype=float)
+        )
+        brake_grid = brake_raw[idx_nearest]
+        gear_grid = tel["nGear"].to_numpy(dtype=int)[idx_nearest]
 
-    # Set X-axis label only on the bottom-most subplot
-    axes[-1].set_xlabel("Distance (m)")
+        # 1. Speed (Top)
+        fig.add_trace(
+            go.Scatter(
+                x=common_dist,
+                y=speed_grid,
+                name=label,
+                legendgroup=label,
+                line=dict(color=color, width=2.2, dash=dash),
+                hovertemplate=f"{short_name}: <b>%{{y:.1f}} km/h</b><extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
 
-    plt.tight_layout()
-    return fig, axes
+        # 2. Delta Time (Below Speed)
+        fig.add_trace(
+            go.Scatter(
+                x=common_dist,
+                y=delta_grid,
+                name=short_name,
+                legendgroup=label,
+                showlegend=False,
+                line=dict(color=color, width=2, dash=dash),
+                hovertemplate=f"{short_name}: <b>%{{y:+.3f}} s</b><extra></extra>",
+            ),
+            row=2,
+            col=1,
+        )
+
+        # 3. Throttle
+        fig.add_trace(
+            go.Scatter(
+                x=common_dist,
+                y=throttle_grid,
+                name=short_name,
+                legendgroup=label,
+                showlegend=False,
+                line=dict(color=color, width=1.8, dash=dash),
+                hovertemplate=f"{short_name}: <b>%{{y:.0f}}%</b><extra></extra>",
+            ),
+            row=3,
+            col=1,
+        )
+
+        # 4. Brake
+        fig.add_trace(
+            go.Scatter(
+                x=common_dist,
+                y=brake_grid,
+                name=short_name,
+                legendgroup=label,
+                showlegend=False,
+                line=dict(color=color, width=1.8, dash=dash),
+                hovertemplate=f"{short_name}: <b>%{{y:.0f}}%</b><extra></extra>",
+            ),
+            row=4,
+            col=1,
+        )
+
+        # 5. Gear
+        fig.add_trace(
+            go.Scatter(
+                x=common_dist,
+                y=gear_grid,
+                name=short_name,
+                legendgroup=label,
+                showlegend=False,
+                line=dict(color=color, width=1.8, dash=dash),
+                hovertemplate=f"{short_name}: <b>Gear %{{y:.0f}}</b><extra></extra>",
+            ),
+            row=5,
+            col=1,
+        )
+
+    # Map circuit corner numbers onto the X-axis and draw vertical corner reference lines
+    corner_tick_vals: list[float] = []
+    corner_tick_text: list[str] = []
+    try:
+        circuit_info = session.get_circuit_info()
+        if circuit_info is not None and not circuit_info.corners.empty:
+            corners_df = circuit_info.corners.copy()
+            corners_df = corners_df[corners_df["Distance"] <= max_dist]
+            for _, c_row in corners_df.iterrows():
+                c_dist = float(c_row["Distance"])
+                c_num = int(c_row["Number"])
+                c_letter = str(c_row["Letter"]) if pd.notna(c_row["Letter"]) else ""
+                c_label = f"T{c_num}{c_letter}"
+                corner_tick_vals.append(c_dist)
+                corner_tick_text.append(c_label)
+
+                fig.add_vline(
+                    x=c_dist,
+                    line_width=1,
+                    line_dash="dot",
+                    line_color="rgba(255, 255, 255, 0.14)",
+                )
+    except Exception:
+        pass
+
+    fig.update_layout(
+        template="plotly_dark",
+        height=890,
+        margin=dict(l=30, r=20, t=55, b=35),
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+
+    if corner_tick_vals:
+        fig.update_xaxes(
+            title_text="Corner Number",
+            tickmode="array",
+            tickvals=corner_tick_vals,
+            ticktext=corner_tick_text,
+            hoverformat=".0f",
+            row=5,
+            col=1,
+        )
+    else:
+        fig.update_xaxes(
+            title_text="Track Distance (m)",
+            hoverformat=".0f",
+            row=5,
+            col=1,
+        )
+
+    fig.update_yaxes(zeroline=True, zerolinecolor="rgba(255,255,255,0.3)", row=2, col=1)
+
+    return fig
