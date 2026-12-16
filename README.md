@@ -96,3 +96,6 @@ streamlit run app.py
 Open [**http://localhost:8501**](http://localhost:8501) in your browser.
 
 Downloaded sessions are cached automatically inside `cache/` for fast offline access on subsequent runs.
+
+## Acknowledgments & Credits
+FastF1: Core Formula 1 timing and telemetry data engine powering this project. Several race analysis visualizations and color-mapping conventions in `src/race.py` are adapted from the official FastF1 documentation and gallery examples.
