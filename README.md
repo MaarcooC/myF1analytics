@@ -1,53 +1,98 @@
-# myF1analytics
+# myF1Analytics
 
-**myF1analytics** is a Python-based Formula 1 telemetry and race pace analysis project powered by [FastF1](https://github.com/theOehrly/Fast-F1). It provides modular tools to compare multi-driver telemetry traces, analyze practice sessions, and explore post-session F1 data locally.
+An interactive web application built with **Streamlit**, **FastF1**, **Plotly**, **Matplotlib**, and **Seaborn** to analyze Formula 1 telemetry, long-run race pace simulations, and full-race strategies.
 
 ---
 
-## Current Features
+## Features
 
-* **Free Practice Race Pace Analysis (FP1 / FP2 / FP3):** Automated stint detection to separate qualifying simulations from high-fuel long runs, filter out traffic/yellow-flag outliers, and calculate average pace and tire degradation slopes.
-* **Multi-Lap Telemetry Comparison:** Overlay speed, throttle, brake, and gear (`nGear`) traces across up to 4 laps from one or multiple drivers on the same chart, complete with circuit corner markers.
-* **Teammate & Multi-Run Styling:** Automatically differentiates laps from the same team or driver using distinct line styles (`-`, `--`, `-.`, `:`).
-* **Local Data Caching:** Uses FastF1's local disk cache for fast offline reloading once a session is downloaded.
+### 1. Interactive Lap Selection & Multi-Channel Telemetry
+* **Event & Session Browser:** Supports all Grand Prix sessions (`FP1`, `FP2`, `FP3`, `Q`, `SQ`, `Sprint`, `R`) as well as **Pre-Season Testing** (`Day 1`, `Day 2`, `Day 3`).
+* **Visual Lap Picker:** Interactive scatter plot of lap times where left-clicking (or `Shift+Click` / box-selecting) dots immediately loads those laps into the telemetry comparison, alongside a quick reset to each driver's fastest lap.
+* **Synchronized Telemetry Channels:** Compares **Speed (km/h)**, **Delta Time (s)** against the fastest selected lap, **Throttle (%)**, **Brake (%)**, and **Gear** resampled on a shared 5 m track grid with circuit corner markers (`T1`, `T2`, ...) along the X-axis.
 
-## Examples & Notebook
+![Lap Selection Preview](images/laps_selections_preview.png)
 
-Check out `telemetry_sandbox.ipynb` in this repository for ready-to-run usage examples. The notebook already includes saved output previews of **3 telemetry comparison charts** across pre-season testing and Grand Prix qualifying sessions.
+![Telemetry Comparison Preview](images/telemetry_preview.png)
 
-## Roadmap
+---
 
-Planned features currently under development:
+### 2. Practice & Pre-Season Testing: Long-Run Pace Analysis
+* Automatically detects consecutive clean stint runs during Practice (`FP1–FP3`) and Pre-Season Testing sessions.
+* Filters out pit in/out laps and anomalous slow laps using a configurable threshold.
+* Computes stint summary metrics (lap count, mean pace, degradation slope in `s/lap`, and tyre compound) with optional linear degradation trendlines.
 
-- [ ] **Local Web Interface:** An interactive local web dashboard (built with Streamlit and Plotly) to dynamically select seasons, Grands Prix, sessions, and drivers, featuring unified hover tooltips and interactive zoom for all charts.
+![Long Runs Pace Analysis Preview](images/long_runs_preview.png)
 
-## Installation & Setup
+---
 
-1. **Clone the repository:**
+### 3. Grand Prix Race & Strategy Overview
+Available automatically when selecting a **Race (`R`)** or **Sprint** session:
+* **Podium & Fastest Lap KPIs:** Quick summary cards for `P1`, `P2`, `P3`, and the fastest lap of the race.
+* **Driver Laptimes Distribution:** Violin and swarm plots showing pace consistency and compound usage across top finishers.
+* **Position Changes:** Lap-by-lap race position tracker for every driver.
+* **Team Pace Comparison:** Boxplot ranking teams from fastest to slowest median quick-lap pace.
+* **Tyre Strategies:** Horizontal stint breakdown showing tyre compound choices and stint lengths across the full grid.
+
+---
+
+## Project Structure
+
+```text
+myF1analytics/
+├── app.py                  # Main Streamlit web application & session state controller
+├── requirements.txt        # Minimal Python dependencies
+├── .env                    # Optional local F1TV credentials (ignored by Git)
+├── cache/                  # Automatic local FastF1 cache directory
+├── images/                 # Application preview screenshots
+│   ├── laps_selections_preview.png
+│   ├── telemetry_preview.png
+│   └── long_runs_preview.png
+└── src/
+    ├── telemetry.py        # Lap overview chart & synchronized 5-channel telemetry engine
+    ├── pace.py             # Long-run stint detection, degradation modeling & pace plots
+    └── race.py             # Race distributions, position tracker, team pace & tyre strategy plots
+```
+## Setup & Installation
+
+1. **Clone the repository and create a virtual environment:**
+
    ```bash
-   git clone [https://github.com/MaarcooC/myF1analytics.git](https://github.com/MaarcooC/myF1analytics.git)
+   git clone https://github.com/MaarcooC/myF1analytics
    cd myF1analytics
-   
-2. **Create and activate a virtual environment:**
-   ```
-   python3 -m venv .venv
-
-   # On Linux/macOS:
+   python -m venv .venv
    source .venv/bin/activate
+   ```
 
-   # On Windows (PowerShell):
-   .venv\Scripts\Activate.ps1
-   ```
-3. **Install dependencies:**
-   ```
+2. **Install the required packages:**
+
+   ```bash
    pip install -r requirements.txt
    ```
-4. **Run the sandbox notebook:**
 
-   Open `telemetry_sandbox.ipynb` in Jupyter or VS Code, select the `.venv` Python interpreter, and run the cells.
+3. **Configure F1TV Authentication (Optional for Live/Recent Telemetry):**
 
-## Disclaimer
+   Create a `.env` file in the project root so FastF1 can automatically authenticate and refresh tokens when downloading telemetry:
 
-This project is an independent, non-commercial data analysis tool and is **not affiliated with, endorsed by, or connected to Formula 1, the FIA, or any Formula 1 team**.
+   ```env
+   F1_USERNAME="your_f1_account_email@example.com"
+   F1_PASSWORD="your_f1_account_password"
+   ```
 
-All timing and telemetry data is accessed via the open-source [FastF1](https://docs.fastf1.dev/) library.
+   Alternatively, authenticate once via the FastF1 CLI:
+
+   ```bash
+   python -m fastf1 auth f1tv --authenticate
+   ```
+
+## Running the Application
+
+Start the local Streamlit server:
+
+```bash
+streamlit run app.py
+```
+
+Open [**http://localhost:8501**](http://localhost:8501) in your browser.
+
+Downloaded sessions are cached automatically inside `cache/` for fast offline access on subsequent runs.
