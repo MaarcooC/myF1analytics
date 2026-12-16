@@ -11,7 +11,7 @@ An interactive web application built with **Streamlit**, **FastF1**, **Plotly**,
 * **Visual Lap Picker:** Interactive scatter plot of lap times where left-clicking (or `Shift+Click` / box-selecting) dots immediately loads those laps into the telemetry comparison, alongside a quick reset to each driver's fastest lap.
 * **Synchronized Telemetry Channels:** Compares **Speed (km/h)**, **Delta Time (s)** against the fastest selected lap, **Throttle (%)**, **Brake (%)**, and **Gear** resampled on a shared 5 m track grid with circuit corner markers (`T1`, `T2`, ...) along the X-axis.
 
-![Lap Selection Preview](images/laps_selections_preview.png)
+![Lap Selection Preview](images/laps_selection_preview.png)
 
 ![Telemetry Comparison Preview](images/telemetry_preview.png)
 
